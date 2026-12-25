@@ -7,6 +7,7 @@ using namespace geode::prelude;
 namespace {
     constexpr int FIRST_MAIN = 1;
     constexpr int LAST_MAIN = 22;
+    char const* const BUTTON_KEYS[] = {"prev", "next", "map", "edit", "move"};
 
     int wrap(int index, int size) {
         return (index % size + size) % size;
@@ -50,6 +51,43 @@ namespace {
             }
         }
         return nullptr;
+    }
+
+    GJGameLevel* findFavorite() {
+        int id = Mod::get()->getSavedValue<int>("favorite-level", 0);
+        auto levels = GameLevelManager::get()->getSavedLevels(false, 0);
+        if (id <= 0 || !levels) return nullptr;
+
+        for (int i = 0; i < static_cast<int>(levels->count()); i++) {
+            auto level = static_cast<GJGameLevel*>(levels->objectAtIndex(i));
+            if (level->m_levelID.value() == id && !level->m_levelString.empty()) {
+                return level;
+            }
+        }
+        return nullptr;
+    }
+
+    CCPoint defaultPosition(std::string const& key) {
+        auto size = CCDirector::get()->getWinSize();
+        if (key == "prev") return {25.f, size.height / 2};
+        if (key == "next") return {size.width - 25.f, size.height / 2};
+        if (key == "map") return {32.f, size.height / 2 - 40.f};
+        if (key == "edit") return {75.f, size.height / 2 - 40.f};
+        return {32.f, size.height / 2 - 75.f};
+    }
+
+    CCPoint savedPosition(std::string const& key) {
+        auto size = CCDirector::get()->getWinSize();
+        auto def = defaultPosition(key);
+        double x = Mod::get()->getSavedValue<double>(key + "-x", def.x / size.width);
+        double y = Mod::get()->getSavedValue<double>(key + "-y", def.y / size.height);
+        return {static_cast<float>(x * size.width), static_cast<float>(y * size.height)};
+    }
+
+    void savePosition(std::string const& key, CCPoint position) {
+        auto size = CCDirector::get()->getWinSize();
+        Mod::get()->setSavedValue<double>(key + "-x", position.x / size.width);
+        Mod::get()->setSavedValue<double>(key + "-y", position.y / size.height);
     }
 }
 
@@ -96,9 +134,12 @@ static void switchToLevel(GJGameLevel* level) {
 
 class LevelListPopup : public geode::Popup {
 protected:
-    bool initList() {
+    bool m_playAfter = false;
+
+    bool initList(bool playAfter) {
         if (!Popup::init(360.f, 260.f)) return false;
-        this->setTitle("Mapas salvos");
+        m_playAfter = playAfter;
+        this->setTitle("Escolha seu mapa");
 
         auto scroll = ScrollLayer::create({320.f, 190.f});
         scroll->m_contentLayer->setLayout(ScrollLayer::createDefaultListLayout());
@@ -117,17 +158,17 @@ protected:
             auto name = CCLabelBMFont::create(level->m_levelName.c_str(), "bigFont.fnt");
             name->setAnchorPoint({0.f, 0.5f});
             name->setPosition({10.f, 16.f});
-            name->limitLabelWidth(220.f, 0.5f, 0.1f);
+            name->limitLabelWidth(210.f, 0.5f, 0.1f);
             row->addChild(name);
 
             auto menu = CCMenu::create();
             menu->setPosition({0.f, 0.f});
 
-            auto sprite = ButtonSprite::create("Jogar");
-            sprite->setScale(0.6f);
+            auto sprite = ButtonSprite::create("Escolher");
+            sprite->setScale(0.5f);
             auto button = CCMenuItemSpriteExtra::create(
                 sprite, this, menu_selector(LevelListPopup::onPick));
-            button->setPosition({280.f, 16.f});
+            button->setPosition({275.f, 16.f});
             button->setUserObject(level);
             menu->addChild(button);
             row->addChild(menu);
@@ -155,14 +196,22 @@ protected:
     void onPick(CCObject* sender) {
         auto object = static_cast<CCNode*>(sender)->getUserObject();
         Ref<GJGameLevel> level = static_cast<GJGameLevel*>(object);
+        bool playAfter = m_playAfter;
+
+        Mod::get()->setSavedValue<int>("favorite-level", level->m_levelID.value());
         this->onClose(nullptr);
-        switchToLevel(level);
+
+        if (playAfter) {
+            switchToLevel(level);
+        } else {
+            Notification::create("Mapa escolhido", NotificationIcon::Success)->show();
+        }
     }
 
 public:
-    static LevelListPopup* create() {
+    static LevelListPopup* create(bool playAfter) {
         auto popup = new LevelListPopup();
-        if (popup->initList()) {
+        if (popup->initList(playAfter)) {
             popup->autorelease();
             return popup;
         }
@@ -171,41 +220,138 @@ public:
     }
 };
 
+class MoveLayer : public CCLayer {
+protected:
+    Ref<CCNode> m_buttons;
+    CCNode* m_dragged = nullptr;
+    CCNode* m_done = nullptr;
+    CCNode* m_reset = nullptr;
+    CCPoint m_offset;
+
+    bool init(CCNode* buttons) {
+        if (!CCLayer::init()) return false;
+        m_buttons = buttons;
+        auto size = CCDirector::get()->getWinSize();
+
+        this->addChild(CCLayerColor::create({0, 0, 0, 90}));
+
+        auto label = CCLabelBMFont::create("Arraste os botoes", "bigFont.fnt");
+        label->setScale(0.6f);
+        label->setPosition({size.width / 2, size.height / 2 + 40.f});
+        this->addChild(label);
+
+        m_done = ButtonSprite::create("Pronto");
+        m_done->setPosition({size.width / 2 - 55.f, size.height / 2});
+        this->addChild(m_done);
+
+        m_reset = ButtonSprite::create("Padrao");
+        m_reset->setPosition({size.width / 2 + 55.f, size.height / 2});
+        this->addChild(m_reset);
+
+        this->setTouchEnabled(true);
+        return true;
+    }
+
+    void registerWithTouchDispatcher() override {
+        CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -1000, true);
+    }
+
+    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        m_dragged = nullptr;
+        auto point = m_buttons->convertTouchToNodeSpace(touch);
+        for (auto key : BUTTON_KEYS) {
+            auto node = m_buttons->getChildByID(key);
+            if (node && node->boundingBox().containsPoint(point)) {
+                m_dragged = node;
+                m_offset = node->getPosition() - point;
+                break;
+            }
+        }
+        return true;
+    }
+
+    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
+        if (!m_dragged) return;
+        auto size = CCDirector::get()->getWinSize();
+        auto position = m_buttons->convertTouchToNodeSpace(touch) + m_offset;
+        position.x = std::clamp(position.x, 15.f, size.width - 15.f);
+        position.y = std::clamp(position.y, 15.f, size.height - 15.f);
+        m_dragged->setPosition(position);
+    }
+
+    void ccTouchEnded(CCTouch* touch, CCEvent*) override {
+        if (m_dragged) {
+            savePosition(m_dragged->getID(), m_dragged->getPosition());
+            m_dragged = nullptr;
+            return;
+        }
+
+        auto point = this->convertTouchToNodeSpace(touch);
+        if (m_reset->boundingBox().containsPoint(point)) {
+            for (auto key : BUTTON_KEYS) {
+                if (auto node = m_buttons->getChildByID(key)) {
+                    node->setPosition(defaultPosition(key));
+                    savePosition(key, defaultPosition(key));
+                }
+            }
+        } else if (m_done->boundingBox().containsPoint(point)) {
+            this->removeFromParentAndCleanup(true);
+        }
+    }
+
+    void ccTouchCancelled(CCTouch*, CCEvent*) override {
+        m_dragged = nullptr;
+    }
+
+public:
+    static MoveLayer* create(CCNode* buttons) {
+        auto layer = new MoveLayer();
+        if (layer->init(buttons)) {
+            layer->autorelease();
+            return layer;
+        }
+        delete layer;
+        return nullptr;
+    }
+};
+
 class $modify(MapSwitcherPauseLayer, PauseLayer) {
+    void addButton(CCMenu* menu, CCSprite* sprite, char const* key, SEL_MenuHandler handler) {
+        auto button = CCMenuItemSpriteExtra::create(sprite, this, handler);
+        button->setID(key);
+        button->setPosition(savedPosition(key));
+        menu->addChild(button);
+    }
+
     void customSetup() {
         PauseLayer::customSetup();
 
         if (!PlayLayer::get()) return;
 
-        auto size = CCDirector::get()->getWinSize();
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
         menu->setID("switch-menu"_spr);
 
-        auto prevSprite = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-        prevSprite->setScale(0.7f);
-        auto prev = CCMenuItemSpriteExtra::create(
-            prevSprite, this, menu_selector(MapSwitcherPauseLayer::onPrevMap));
-        prev->setPosition({25.f, size.height / 2});
-        prev->setID("previous-map-button"_spr);
-        menu->addChild(prev);
+        auto prev = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+        prev->setScale(0.7f);
+        this->addButton(menu, prev, "prev", menu_selector(MapSwitcherPauseLayer::onPrevMap));
 
-        auto nextSprite = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-        nextSprite->setScale(0.7f);
-        nextSprite->setFlipX(true);
-        auto next = CCMenuItemSpriteExtra::create(
-            nextSprite, this, menu_selector(MapSwitcherPauseLayer::onNextMap));
-        next->setPosition({size.width - 25.f, size.height / 2});
-        next->setID("next-map-button"_spr);
-        menu->addChild(next);
+        auto next = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+        next->setScale(0.7f);
+        next->setFlipX(true);
+        this->addButton(menu, next, "next", menu_selector(MapSwitcherPauseLayer::onNextMap));
 
-        auto listSprite = ButtonSprite::create("Mapas");
-        listSprite->setScale(0.5f);
-        auto list = CCMenuItemSpriteExtra::create(
-            listSprite, this, menu_selector(MapSwitcherPauseLayer::onMapList));
-        list->setPosition({32.f, size.height / 2 - 40.f});
-        list->setID("map-list-button"_spr);
-        menu->addChild(list);
+        auto map = ButtonSprite::create("Mapas");
+        map->setScale(0.5f);
+        this->addButton(menu, map, "map", menu_selector(MapSwitcherPauseLayer::onMap));
+
+        auto edit = CCSprite::createWithSpriteFrameName("GJ_editBtn_001.png");
+        edit->setScale(28.f / edit->getContentSize().width);
+        this->addButton(menu, edit, "edit", menu_selector(MapSwitcherPauseLayer::onEditMap));
+
+        auto move = ButtonSprite::create("Mover");
+        move->setScale(0.5f);
+        this->addButton(menu, move, "move", menu_selector(MapSwitcherPauseLayer::onMove));
 
         this->addChild(menu, 10);
     }
@@ -218,9 +364,27 @@ class $modify(MapSwitcherPauseLayer, PauseLayer) {
         this->changeMap(1);
     }
 
-    void onMapList(CCObject*) {
-        if (auto popup = LevelListPopup::create()) {
-            popup->show();
+    void onMap(CCObject*) {
+        auto playLayer = PlayLayer::get();
+        if (!playLayer || !playLayer->m_level) return;
+
+        auto favorite = findFavorite();
+        if (!favorite) {
+            if (auto popup = LevelListPopup::create(true)) popup->show();
+        } else if (favorite->m_levelID.value() == playLayer->m_level->m_levelID.value()) {
+            Notification::create("Voce ja esta nesse mapa", NotificationIcon::Info)->show();
+        } else {
+            switchToLevel(favorite);
+        }
+    }
+
+    void onEditMap(CCObject*) {
+        if (auto popup = LevelListPopup::create(false)) popup->show();
+    }
+
+    void onMove(CCObject*) {
+        if (auto menu = this->getChildByID("switch-menu"_spr)) {
+            if (auto layer = MoveLayer::create(menu)) this->addChild(layer, 100);
         }
     }
 
