@@ -70,7 +70,7 @@ protected:
     }
 
     void startLevel(float) {
-PlayLayer::scene(m_level, false)
+        auto scene = PlayLayer::scene(m_level, false);
         CCDirector::get()->replaceScene(CCTransitionFade::create(0.5f, scene));
     }
 
