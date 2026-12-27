@@ -7,7 +7,22 @@ using namespace geode::prelude;
 namespace {
     constexpr int FIRST_MAIN = 1;
     constexpr int LAST_MAIN = 22;
-    char const* const BUTTON_KEYS[] = {"prev", "next", "map", "edit", "move"};
+    char const* const BUTTON_KEYS[] = {"prev", "next", "map", "edit", "move", "lang"};
+
+    // 0 = portugues, 1 = ingles, 2 = espanhol
+    int language() {
+        int value = Mod::get()->getSavedValue<int>("language", 0);
+        return value >= 0 && value <= 2 ? value : 0;
+    }
+
+    char const* tr(char const* pt, char const* en, char const* es) {
+        int value = language();
+        return value == 1 ? en : value == 2 ? es : pt;
+    }
+
+    char const* languageName() {
+        return tr("PT", "EN", "ES");
+    }
 
     int wrap(int index, int size) {
         return (index % size + size) % size;
@@ -73,7 +88,8 @@ namespace {
         if (key == "next") return {size.width - 25.f, size.height / 2};
         if (key == "map") return {32.f, size.height / 2 - 40.f};
         if (key == "edit") return {75.f, size.height / 2 - 40.f};
-        return {32.f, size.height / 2 - 75.f};
+        if (key == "move") return {32.f, size.height / 2 - 75.f};
+        return {75.f, size.height / 2 - 75.f};
     }
 
     CCPoint savedPosition(std::string const& key) {
@@ -133,7 +149,6 @@ static void switchToLevel(GJGameLevel* level) {
 
     Ref<GJGameLevel> target = level;
 
-    // Guarda o mapa de onde voce saiu, para o botao Mapas poder voltar
     auto current = playLayer->m_level;
     if (current && !isFavorite(current)) {
         current->retain();
@@ -154,7 +169,7 @@ protected:
     bool initList(bool playAfter) {
         if (!Popup::init(360.f, 260.f)) return false;
         m_playAfter = playAfter;
-        this->setTitle("Escolha seu mapa");
+        this->setTitle(tr("Escolha seu mapa", "Choose your map", "Elige tu mapa"));
 
         auto scroll = ScrollLayer::create({320.f, 190.f});
         scroll->m_contentLayer->setLayout(ScrollLayer::createDefaultListLayout());
@@ -179,7 +194,7 @@ protected:
             auto menu = CCMenu::create();
             menu->setPosition({0.f, 0.f});
 
-            auto sprite = ButtonSprite::create("Escolher");
+            auto sprite = ButtonSprite::create(tr("Escolher", "Choose", "Elegir"));
             sprite->setScale(0.5f);
             auto button = CCMenuItemSpriteExtra::create(
                 sprite, this, menu_selector(LevelListPopup::onPick));
@@ -200,7 +215,8 @@ protected:
         m_mainLayer->addChild(scroll);
 
         if (added == 0) {
-            auto empty = CCLabelBMFont::create("Nenhum mapa salvo", "bigFont.fnt");
+            auto empty = CCLabelBMFont::create(
+                tr("Nenhum mapa salvo", "No saved maps", "No hay mapas guardados"), "bigFont.fnt");
             empty->setScale(0.5f);
             empty->setPosition({m_size.width / 2, m_size.height / 2});
             m_mainLayer->addChild(empty);
@@ -219,7 +235,8 @@ protected:
         if (playAfter) {
             switchToLevel(level);
         } else {
-            Notification::create("Mapa escolhido", NotificationIcon::Success)->show();
+            Notification::create(tr("Mapa escolhido", "Map chosen", "Mapa elegido"),
+                NotificationIcon::Success)->show();
         }
     }
 
@@ -250,17 +267,18 @@ protected:
 
         this->addChild(CCLayerColor::create({0, 0, 0, 90}));
 
-        auto label = CCLabelBMFont::create("Arraste os botoes", "bigFont.fnt");
+        auto label = CCLabelBMFont::create(
+            tr("Arraste os botoes", "Drag the buttons", "Arrastra los botones"), "bigFont.fnt");
         label->setScale(0.6f);
         label->setPosition({size.width / 2, size.height / 2 + 40.f});
         this->addChild(label);
 
-        m_done = ButtonSprite::create("Pronto");
-        m_done->setPosition({size.width / 2 - 55.f, size.height / 2});
+        m_done = ButtonSprite::create(tr("Pronto", "Done", "Listo"));
+        m_done->setPosition({size.width / 2 - 60.f, size.height / 2});
         this->addChild(m_done);
 
-        m_reset = ButtonSprite::create("Padrao");
-        m_reset->setPosition({size.width / 2 + 55.f, size.height / 2});
+        m_reset = ButtonSprite::create(tr("Padrao", "Reset", "Restablecer"));
+        m_reset->setPosition({size.width / 2 + 60.f, size.height / 2});
         this->addChild(m_reset);
 
         this->setTouchEnabled(true);
@@ -356,7 +374,7 @@ class $modify(MapSwitcherPauseLayer, PauseLayer) {
         next->setFlipX(true);
         this->addButton(menu, next, "next", menu_selector(MapSwitcherPauseLayer::onNextMap));
 
-        auto map = ButtonSprite::create("Mapas");
+        auto map = ButtonSprite::create(tr("Mapas", "Maps", "Mapas"));
         map->setScale(0.5f);
         this->addButton(menu, map, "map", menu_selector(MapSwitcherPauseLayer::onMap));
 
@@ -364,11 +382,30 @@ class $modify(MapSwitcherPauseLayer, PauseLayer) {
         edit->setScale(28.f / edit->getContentSize().width);
         this->addButton(menu, edit, "edit", menu_selector(MapSwitcherPauseLayer::onEditMap));
 
-        auto move = ButtonSprite::create("Mover");
+        auto move = ButtonSprite::create(tr("Mover", "Move", "Mover"));
         move->setScale(0.5f);
         this->addButton(menu, move, "move", menu_selector(MapSwitcherPauseLayer::onMove));
 
+        auto lang = ButtonSprite::create(languageName());
+        lang->setScale(0.5f);
+        this->addButton(menu, lang, "lang", menu_selector(MapSwitcherPauseLayer::onLanguage));
+
         this->addChild(menu, 10);
+    }
+
+    void setButtonText(CCNode* menu, char const* key, char const* text) {
+        if (auto button = static_cast<CCMenuItemSpriteExtra*>(menu->getChildByID(key))) {
+            static_cast<ButtonSprite*>(button->getNormalImage())->setString(text);
+        }
+    }
+
+    void onLanguage(CCObject*) {
+        Mod::get()->setSavedValue<int>("language", (language() + 1) % 3);
+        if (auto menu = this->getChildByID("switch-menu"_spr)) {
+            this->setButtonText(menu, "map", tr("Mapas", "Maps", "Mapas"));
+            this->setButtonText(menu, "move", tr("Mover", "Move", "Mover"));
+            this->setButtonText(menu, "lang", languageName());
+        }
     }
 
     void onPrevMap(CCObject*) {
@@ -391,7 +428,8 @@ class $modify(MapSwitcherPauseLayer, PauseLayer) {
         } else if (s_previous) {
             switchToLevel(s_previous);
         } else {
-            Notification::create("Nenhum mapa anterior", NotificationIcon::Info)->show();
+            Notification::create(tr("Nenhum mapa anterior", "No previous map", "No hay mapa anterior"),
+                NotificationIcon::Info)->show();
         }
     }
 
@@ -411,7 +449,8 @@ class $modify(MapSwitcherPauseLayer, PauseLayer) {
 
         auto target = findLevel(playLayer->m_level, direction);
         if (!target) {
-            Notification::create("Nenhum outro mapa disponivel", NotificationIcon::Warning)->show();
+            Notification::create(tr("Nenhum outro mapa", "No other map", "No hay otro mapa"),
+                NotificationIcon::Warning)->show();
             return;
         }
         switchToLevel(target);
